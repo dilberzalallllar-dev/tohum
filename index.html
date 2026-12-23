@@ -41,6 +41,7 @@ a{color:inherit}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:10px 28px;margin:0 0 32px;max-width:40em}
 dt{color:var(--soluk)}dd{margin:0}
 h2{font-size:22px;margin:0 0 10px;font-weight:600}
+#guc{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 32px}#guc button{border:2px solid var(--murekkep);border-radius:8px;padding:8px 16px;min-height:44px}#guc button[aria-checked=true]{background:var(--murekkep);color:#fff}
 #harfler{font:20px/1.7 "Sitka Text",Cambria,Georgia,serif;letter-spacing:.12em;overflow-wrap:anywhere;margin:0 0 32px;max-width:28em}
 #dogum{position:fixed;inset:0;background:#e4dccb;display:grid;place-content:center;padding:24px;gap:18px}
 #dogum h1{font-size:clamp(34px,6vw,60px);line-height:1.05;margin:0;max-width:12em;font-weight:600}
@@ -68,6 +69,9 @@ nav{padding:14px 20px 0;gap:16px;flex-wrap:wrap}.sayfa{padding:18px 20px}.giris{
   <div class="sayfa" id="s-hayat" hidden><ol id="olaylar"></ol></div>
   <div class="sayfa" id="s-olcu" hidden>
     <dl id="sayilar"></dl>
+    <h2>Ne kadar çalışsın?</h2>
+    <p class="alt">Çalışmadığı anlarda dinlenir. Ne kadar çok çalışırsa o kadar hızlı öğrenir, ama cihazı o kadar ısıtır ve pili o kadar tüketir.</p>
+    <div id="guc" role="radiogroup" aria-label="Çalışma hızı"></div>
     <h2>Tanıdığı harfler</h2><p id="harfler"></p>
     <h2>Yedek</h2>
     <p class="alt">Hafızası bu tarayıcıda durur. Tarayıcı verilerini silersen o da silinir; ara sıra yedeğini indir.</p>
@@ -93,7 +97,7 @@ function beyinKodu(postMessage,self){let onmessage;
 // başta hiçbir şeyi değiştirmez, böylece öğrendikleri kaybolmaz.
 const tf=self.tf,D=64,BAS=4,MAXV=192,MAXT=256,B=8,PENCERE=200000,ESIK=.03;
 const ASAMA=[[1,64],[2,64],[2,128],[3,128],[4,128],[4,256],[5,256],[6,256]];
-let S=null,W={},opt=null,harf=new Map(),akis=null,kuyruk=[],uyanik=true,sonAc=0,meşgul=false,arka="",sonIyi=null;
+let S=null,W={},opt=null,harf=new Map(),akis=null,kuyruk=[],uyanik=true,oran=.25,sonAc=0,meşgul=false,arka="",sonIyi=null;
 const yolla=postMessage.bind(self);
 const katman=()=>ASAMA[S.asama][0],uzunluk=()=>ASAMA[S.asama][1];
 
@@ -207,10 +211,12 @@ function kaydetIstatistik(bit,n,sen){
 
 async function dongu(){
   for(;;){
-    let calisti=false;
+    let calisti=false;const t0=performance.now();
     if(uyanik&&S&&!meşgul){meşgul=true;try{calisti=await adim()}catch(h){console.warn(h)}meşgul=false}
+    // Çalıştığı her an kadar, seçilen orana göre dinlenir: telefonu yormaz
+    const sure=performance.now()-t0;
     if(uyanik&&S){const bekleyen=kuyruk.reduce((s,k)=>s+k.metin.length,0);if(bekleyen<30000&&Date.now()-sonAc>5000){sonAc=Date.now();yolla({tip:"ac"})}}
-    await new Promise(r=>setTimeout(r,calisti?0:300));
+    await new Promise(r=>setTimeout(r,calisti?sure*(1/oran-1):300));
   }
 }
 async function sira(f){while(meşgul)await new Promise(r=>setTimeout(r,5));meşgul=true;try{return await f()}finally{meşgul=false}}
@@ -255,6 +261,7 @@ onmessage=async({data:d})=>{
   else if(d.tip==="uret")yolla({id:d.id,metin:S?await sira(()=>uret(d.istem,d.n,d.dur)):""});
   else if(d.tip==="olc")yolla({id:d.id,bitler:await sira(()=>olc(d.metinler))});
   else if(d.tip==="uyku"){uyanik=!d.deger;olcum()}
+  else if(d.tip==="guc")oran=d.oran;
   else if(d.tip==="kaydet"){const durum=await sira(async()=>(S.agirlik=await anlik(),S));sonIyi=durum.agirlik;yolla({id:d.id,durum})}
 };
 return onmessage}
@@ -337,9 +344,9 @@ function goster(){
   if(!A)return;
   document.title=$("ad").textContent=A.ad;
   $("uyu").textContent=A.uyku?"Uyandır":"Uyut";
-  uyar(beyinHatasi?"Beyni yüklenemedi. İnternet bağlantını kontrol edip sayfayı yenile.":hafizaYok?"Tarayıcı hafızasını kaydedemiyor. Sayfayı kapatırsan öğrendikleri gider; Ölçüler sekmesinden yedeğini indir.":
+  uyar(beyinHatasi?"Beyni yüklenemedi. İnternet bağlantını kontrol edip sayfayı yenile.":pilAz&&!A.uyku?"Pil azaldı, şarja takılana kadar dinleniyor.":hafizaYok?"Tarayıcı hafızasını kaydedemiyor. Sayfayı kapatırsan öğrendikleri gider; Ölçüler sekmesinden yedeğini indir.":
        internetYok&&!A.uyku?"Vikipedi'ye ulaşamıyor. Şimdilik yalnızca seninle konuştuklarından ve eski okuduklarından öğreniyor.":"");
-  if(D){const k=D.kaynak,ne=A.uyku?"Uyuyor":konusuyor?"Seni dinliyor":k==="sen"?"Söylediklerini düşünüyor":k==="tekrar"?"Eski okuduklarını hatırlıyor":k?"Okuyor: "+k:"Okuyacak bir şey arıyor";
+  if(D){const k=D.kaynak,ne=A.uyku?"Uyuyor":pilAz?"Dinleniyor":konusuyor?"Seni dinliyor":k==="sen"?"Söylediklerini düşünüyor":k==="tekrar"?"Eski okuduklarını hatırlıyor":k?"Okuyor: "+k:"Okuyacak bir şey arıyor";
     if($("ne").textContent!==ne)$("ne").textContent=ne;
     $("harfler").textContent=D.harfler.replace(/\n/g,"↵").replace(/ /g,"␣")||"Henüz hiçbirini.";
     const s=[["Okuduğu",buyukSayi(D.okunan)+" harf"],["Sayfalar",sayi(A.okunan.length)],["Beyni",`${D.katman} katman, ${buyukSayi(D.baglanti)} bağlantı`],["Hafızası",`Son ${D.hafiza} harfi hatırlıyor`],["Düşündüğü yer",D.arka||"…"],
@@ -371,13 +378,25 @@ async function gonder(){
 $("gonder").onclick=gonder;
 $("metin").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();gonder()}};
 async function mirilda(){if(!A||A.uyku||konusuyor||!D)return;const{metin}=await sor({tip:"uret",istem:"\n",n:90,dur:"\n"});A.miril=metin;goster()}
-setInterval(mirilda,20000);setInterval(sakla,60000);
+setInterval(mirilda,matchMedia("(pointer:coarse)").matches?60000:20000);setInterval(sakla,60000);
 addEventListener("visibilitychange",()=>document.hidden&&sakla());
 
 document.querySelectorAll("nav [data-s]").forEach(b=>b.onclick=()=>{
   document.querySelectorAll("nav [data-s]").forEach(x=>{x.setAttribute("aria-selected",x===b);$("s-"+x.dataset.s).hidden=x!==b});
   $("yaz").hidden=b.dataset.s!=="konus"});
-$("uyu").onclick=()=>{A.uyku=!A.uyku;beyin.postMessage({tip:"uyku",deger:A.uyku});olay(A.uyku?"Uyudu.":"Uyandı.");sakla()};
+$("uyu").onclick=()=>{A.uyku=!A.uyku;gucUygula();olay(A.uyku?"Uyudu.":"Uyandı.");sakla()};
+
+// --- Çalışma hızı ---
+const GUC=[["hafif","Hafif",.25],["orta","Orta",.5],["tam","Tam",1]],telefon=matchMedia("(pointer:coarse)").matches;
+let pilAz=false;
+function gucUygula(){
+  const g=GUC.find(x=>x[0]===A.guc)||GUC[telefon?0:1];beyin.postMessage({tip:"guc",oran:g[2]});
+  $("guc").replaceChildren(...GUC.map(([k,ad])=>{const b=el("button","",ad);b.type="button";b.setAttribute("role","radio");b.setAttribute("aria-checked",k===g[0]);b.onclick=()=>{A.guc=k;gucUygula();sakla()};return b}));
+  // Pil azsa ya da sayfa arka plandaysa dinlenir
+  beyin.postMessage({tip:"uyku",deger:A.uyku||pilAz||document.hidden});
+}
+navigator.getBattery?.().then(p=>{const bak=()=>{pilAz=!p.charging&&p.level<.2;if(A){gucUygula();goster()}};p.onlevelchange=p.onchargingchange=bak;bak()}).catch(()=>{});
+addEventListener("visibilitychange",()=>A&&gucUygula());
 
 // --- Yedek ---
 const b64=a=>{const u=new Uint8Array(a.buffer,a.byteOffset,a.byteLength);let s="";for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode(...u.subarray(i,i+32768));return btoa(s)};
@@ -395,8 +414,8 @@ function basla(durum){const m={tip:"baslat",durum};bekleyenIs=[m];beyin.postMess
 $("adgir").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)$("ek").click()};
 $("ek").onclick=async()=>{const ad=$("adgir").value.trim();if(!ad)return $("adgir").focus();
   A={ad,dogum:Date.now(),olaylar:[],okunan:[],okundu:[],sohbet:[],sonSayfa:null,uyku:false,miril:""};
-  $("dogum").hidden=true;basla(null);olay("Tohum toprağa düştü.",true);await koy("ana",A).catch(()=>{hafizaYok=true});goster()};
-(async()=>{try{A=await al("ana");if(A){const b=await al("beyin");basla(b||null);if(A.uyku)beyin.postMessage({tip:"uyku",deger:true});goster()}}
+  $("dogum").hidden=true;basla(null);gucUygula();olay("Tohum toprağa düştü.",true);await koy("ana",A).catch(()=>{hafizaYok=true});goster()};
+(async()=>{try{A=await al("ana");if(A){const b=await al("beyin");basla(b||null);gucUygula();goster()}}
   catch{hafizaYok=true}
   if(!A)$("dogum").hidden=false;})();
 
