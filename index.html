@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Tohum</title>
+<meta name="description" content="Hiçbir şey bilmeden doğan, Vikipedi'de gezerek ve seninle konuşarak kendi kendine öğrenen küçük bir yapay zeka.">
 <style>
 :root{--murekkep:#262042;--kagit:#fafbff;--sis:#e6e8f4;--soluk:#625d7d;--alan:#d9e6cf;--govde:#3f7a5c}
 *{box-sizing:border-box}[hidden]{display:none!important}
@@ -86,138 +87,194 @@ nav{padding:14px 20px 0;gap:16px;flex-wrap:wrap}.sayfa{padding:18px 20px}.giris{
 
 <script>
 function beyinKodu(postMessage,self){let onmessage;
-// Beyin: sıradaki harfi tahmin etmeyi öğrenen, tıkandıkça büyüyen küçük bir sinir ağı.
-// Bütün tohumlar aynı doğar (sabit başlangıç); farkı yalnızca yaşadıkları yaratır.
-const C=20,E=16,CE=C*E,MAXH=1024,MAXV=192,B=32,PENCERE=100000,ANAHTAR=['emb','W1','b1','W2','b2'];
-let S=null,M={},V2={},G={},harf=new Map(),akis=null,kuyruk=[],uyanik=true,t=0,sonAc=0;
-const x=new Float32Array(CE),dx=new Float32Array(CE),h=new Float32Array(MAXH),dh=new Float32Array(MAXH),p=new Float32Array(MAXV);
+// Beyin: sıradaki harfi tahmin etmeyi öğrenen küçük bir transformer.
+// Bütün tohumlar aynı doğar (sabit tohum sayıları); farkı yalnızca yaşadıkları yaratır.
+// Tıkandıkça yeni katman ekler ya da daha uzun geriye bakmaya başlar; eklenen parça
+// başta hiçbir şeyi değiştirmez, böylece öğrendikleri kaybolmaz.
+const tf=self.tf,D=64,BAS=4,MAXV=192,MAXT=256,B=8,PENCERE=200000,ESIK=.03;
+const ASAMA=[[1,64],[2,64],[2,128],[3,128],[4,128],[4,256],[5,256],[6,256]];
+let S=null,W={},opt=null,harf=new Map(),akis=null,kuyruk=[],uyanik=true,sonAc=0,meşgul=false,arka="",sonIyi=null;
 const yolla=postMessage.bind(self);
+const katman=()=>ASAMA[S.asama][0],uzunluk=()=>ASAMA[S.asama][1];
 
 function rnd(){S.rng=(S.rng+0x6D2B79F5)|0;let a=S.rng;a=Math.imul(a^a>>>15,a|1);a^=a+Math.imul(a^a>>>7,a|61);return((a^a>>>14)>>>0)/4294967296}
-const sekil=(k,H,V)=>({emb:[V,E],W1:[H,CE],b1:[H,1],W2:[V,H],b2:[V,1]})[k];
-function yeniden(a,[r0,c0],[r1,c1],f){const b=new Float32Array(r1*c1);for(let r=0;r<r1;r++)for(let c=0;c<c1;c++)b[r*c1+c]=r<r0&&c<c0?a[r*c0+c]:f?f():0;return b}
-function boyutla(H1,V1){
-  const P=S.P,enAz=S.V?Math.min(...P.b2):0,s=Math.sqrt(3/CE);
-  const ilk={emb:()=>(rnd()-.5),W1:()=>(rnd()*2-1)*s,b1:null,W2:null,b2:()=>enAz};
-  for(const k of ANAHTAR){const o=sekil(k,S.H,S.V),y=sekil(k,H1,V1);
-    P[k]=yeniden(P[k],o,y,ilk[k]);M[k]=yeniden(M[k]||new Float32Array(0),o,y);V2[k]=yeniden(V2[k]||new Float32Array(0),o,y);G[k]=new Float32Array(y[0]*y[1])}
-  S.H=H1;S.V=V1;
-}
-function yeni(){S={rng:1,H:0,V:0,harfler:"",P:{},okunan:0,deneyim:0,bit:8,pencere:[0,0],gecmis:[],sonBuyume:0,aday:{},kelime:{},soyledi:{},ani:[],sozler:[],tekrarBorcu:0};for(const k of ANAHTAR)S.P[k]=new Float32Array(0);boyutla(32,1)}
-function yukle(d){S=d;M={};V2={};const H=S.H,V=S.V;S.H=0;S.V=0;const P=S.P;S.P={};for(const k of ANAHTAR)S.P[k]=new Float32Array(0);boyutla(H,V);for(const k of ANAHTAR)S.P[k]=P[k];harf=new Map([...S.harfler].map((c,i)=>[c,i+1]))}
+function sekil(ad){if(ad==="tok")return[MAXV,D];if(ad==="pos")return[MAXT,D];if(ad==="cik"||ad==="lg"||ad==="lb")return ad==="cik"?[MAXV]:[D];
+  const k=ad.split("_")[1];return{g1:[D],b1:[D],g2:[D],b2:[D],qkv:[D,3*D],o:[D,D],f1:[D,4*D],fb1:[4*D],f2:[4*D,D],fb2:[D]}[k]}
+function ilkDeger(ad,tohum){const s=sekil(ad),k=ad.split("_")[1]||ad;
+  if(/^(g1|g2|lg)$/.test(k))return tf.ones(s);
+  if(k==="tok")return tf.randomNormal(s,0,.08,"float32",tohum);if(k==="pos")return tf.randomNormal(s,0,.02,"float32",tohum);
+  if(k==="qkv"||k==="f1")return tf.randomNormal(s,0,.1,"float32",tohum);
+  return tf.zeros(s)} // çıkış izdüşümleri sıfır: yeni katman başta etkisiz
+const katmanAdlari=l=>["g1","b1","qkv","o","g2","b2","f1","fb1","f2","fb2"].map(k=>`k${l}_${k}`);
+function degisken(ad,deger){W[ad]?.dispose();W[ad]=tf.variable(deger,true,ad)}
+function iyilestirici(){opt?.dispose();opt=tf.train.adam(.002)}
+function katmanEkle(l){katmanAdlari(l).forEach((ad,i)=>degisken(ad,ilkDeger(ad,1000+l*20+i)))}
+
+function yeni(){S={surum:2,rng:1,harfler:"",V:1,asama:0,okunan:0,deneyim:0,bit:8,pencere:[0,0],gecmis:[],sonBuyume:0,aday:{},kelime:{},soyledi:{},ani:[],sozler:[],agirlik:null};
+  for(const[ad,t]of[["tok",1],["pos",2],["cik",3],["lg",4],["lb",5]])degisken(ad,ilkDeger(ad,t));katmanEkle(0);iyilestirici()}
+function yukle(d){S=d;for(const[ad,a]of Object.entries(S.agirlik))degisken(ad,tf.tensor(a,sekil(ad)));harf=new Map([...S.harfler].map((c,i)=>[c,i+1]));iyilestirici()}
+async function anlik(){const a={};for(const ad in W)a[ad]=await W[ad].data();return a}
 
 const harfAdi=c=>c===" "?"boşluk":c==="\n"?"satır sonu":c;
 function kodla(metin,ogren){
-  const ids=new Int32Array(metin.length);let i=0;
+  const ids=[];
   for(const c of metin){let k=harf.get(c);
-    if(k===undefined){k=0;if(ogren&&S.V<MAXV&&c>=" "||c==="\n"&&ogren){S.aday[c]=(S.aday[c]||0)+1;
-      if(S.aday[c]>=20&&S.V<MAXV){delete S.aday[c];S.harfler+=c;k=S.V;harf.set(c,k);boyutla(S.H,S.V+1);yolla({tip:"olay",harf:harfAdi(c)})}}}
-    ids[i++]=k}
+    if(k===undefined){k=0;if(ogren&&(c>=" "||c==="\n")&&S.V<MAXV){S.aday[c]=(S.aday[c]||0)+1;
+      if(S.aday[c]>=20){delete S.aday[c];S.harfler+=c;k=S.V++;harf.set(c,k);yolla({tip:"olay",harf:harfAdi(c)})}}}
+    ids.push(k)}
   if(Object.keys(S.aday).length>3000)for(const c in S.aday)if(S.aday[c]<3)delete S.aday[c];
-  return ids.subarray(0,i);
+  return ids;
 }
 const KELIME=/[a-zçğıöşüâîû]{3,}/g,kucuk=s=>s.toLocaleLowerCase("tr");
 function kelimeSay(metin){for(const w of kucuk(metin).match(KELIME)||[])S.kelime[w]=(S.kelime[w]||0)+1;
   const k=Object.keys(S.kelime);if(k.length>80000)for(const w of k)if(S.kelime[w]<3)delete S.kelime[w]}
 
-function ileri(ids,i){
-  const H=S.H,V=S.V,{emb,W1,b1,W2,b2}=S.P;
-  for(let c=0;c<C;c++){const o=ids[i-C+c]*E;for(let e=0;e<E;e++)x[c*E+e]=emb[o+e]}
-  for(let j=0;j<H;j++){let s=b1[j];const o=j*CE;for(let k=0;k<CE;k++)s+=W1[o+k]*x[k];h[j]=Math.tanh(s)}
-  let mx=-1e9;for(let v=0;v<V;v++){let s=b2[v];const o=v*H;for(let j=0;j<H;j++)s+=W2[o+j]*h[j];p[v]=s;if(s>mx)mx=s}
-  let z=0;for(let v=0;v<V;v++){p[v]=Math.exp(p[v]-mx);z+=p[v]}for(let v=0;v<V;v++)p[v]/=z;
-}
-// Bilinmeyen harf için harf başına 8 bit ek bedel: dürüst sıkıştırma hesabı
-const bedel=t=>-Math.log2(p[t]+1e-12)+(t===0?8:0);
-
-function adim(ids,i0,n){
-  const H=S.H,V=S.V,P=S.P;let top=0;
-  for(const k of ANAHTAR)G[k].fill(0);
-  for(let i=i0;i<i0+n;i++){
-    ileri(ids,i);const hedef=ids[i];top+=bedel(hedef);p[hedef]-=1;dh.fill(0,0,H);
-    for(let v=0;v<V;v++){const d=p[v];G.b2[v]+=d;if(d>-1e-6&&d<1e-6)continue;const o=v*H;for(let j=0;j<H;j++){G.W2[o+j]+=d*h[j];dh[j]+=P.W2[o+j]*d}}
-    dx.fill(0);
-    for(let j=0;j<H;j++){const d=dh[j]*(1-h[j]*h[j]);G.b1[j]+=d;if(d===0)continue;const o=j*CE;for(let k=0;k<CE;k++){G.W1[o+k]+=d*x[k];dx[k]+=P.W1[o+k]*d}}
-    for(let c=0;c<C;c++){const o=ids[i-C+c]*E;for(let e=0;e<E;e++)G.emb[o+e]+=dx[c*E+e]}
+// --- Ağın kendisi ---
+function norm(h,g,b){const{mean,variance}=tf.moments(h,-1,true);return h.sub(mean).div(variance.add(1e-5).sqrt()).mul(g).add(b)}
+function ileri(x){
+  const[n,T]=x.shape,hd=D/BAS;
+  let h=tf.gather(W.tok,x).add(W.pos.slice([0,0],[T,D]));
+  const gelecek=tf.sub(1,tf.linalg.bandPart(tf.ones([T,T]),-1,0)).mul(-1e4);
+  for(let l=0;l<katman();l++){const w=k=>W[`k${l}_${k}`];
+    let a=norm(h,w("g1"),w("b1")).reshape([n*T,D]);
+    const[q,k,v]=tf.unstack(tf.matMul(a,w("qkv")).reshape([n,T,3,BAS,hd]).transpose([2,0,3,1,4]));
+    const dikkat=tf.softmax(tf.matMul(q,k,false,true).mul(1/Math.sqrt(hd)).add(gelecek));
+    const o=tf.matMul(dikkat,v).transpose([0,2,1,3]).reshape([n*T,D]);
+    h=h.add(tf.matMul(o,w("o")).reshape([n,T,D]));
+    a=norm(h,w("g2"),w("b2")).reshape([n*T,D]);
+    let f=tf.matMul(a,w("f1")).add(w("fb1"));f=f.mul(tf.sigmoid(f.mul(1.702)));
+    h=h.add(tf.matMul(f,w("f2")).add(w("fb2")).reshape([n,T,D]));
   }
-  let norm=0;for(const k of ANAHTAR)for(const g of G[k])norm+=g*g;
-  const olc=Math.min(1,5*n/Math.sqrt(norm+1e-12))/n,lr=.002;t++;
-  const c1=1/(1-.9**t),c2=1/(1-.999**t);
-  for(const k of ANAHTAR){const w=P[k],g=G[k],m=M[k],v=V2[k];
-    for(let i=0;i<w.length;i++){const gi=g[i]*olc;m[i]=.9*m[i]+.1*gi;v[i]=.999*v[i]+.001*gi*gi;w[i]-=lr*m[i]*c1/(Math.sqrt(v[i]*c2)+1e-8)}}
-  return top;
+  h=norm(h,W.lg,W.lb).reshape([n*T,D]);
+  const maske=tf.tensor1d(Array.from({length:MAXV},(_,i)=>i<S.V?0:-1e4));
+  return tf.logSoftmax(tf.matMul(h,W.tok,false,true).add(W.cik).add(maske)).reshape([n,T,MAXV]);
+}
+const egitilen=()=>Object.keys(W).filter(ad=>!/^k(\d+)_/.test(ad)||+ad.match(/^k(\d+)_/)[1]<katman()).map(ad=>W[ad]);
+
+// Pencere: hedefleri [s, s+T) olan, girdileri bir geri kaydırılmış parça; dışarıda kalanlar 0 ve ağırlıksız
+function pencere(ids,s,T){const x=new Int32Array(T),y=new Int32Array(T),w=new Float32Array(T);let bilinmeyen=0,yeniHarf=0;
+  for(let i=0;i<T;i++){const p=s+i;if(p-1>=0&&p-1<ids.length)x[i]=ids[p-1];if(p>=0&&p<ids.length){y[i]=ids[p];w[i]=1;yeniHarf++;if(ids[p]===0)bilinmeyen++}}
+  return{x,y,w,yeniHarf,bilinmeyen}}
+
+function sonrakiAkis(){
+  const is=kuyruk.find(k=>k.oncelik)||kuyruk[0];if(!is)return false;kuyruk.splice(kuyruk.indexOf(is),1);
+  const ids=kodla(is.metin,true);
+  if(is.kaynak!=="sen"){kelimeSay(is.metin);for(let i=0;i+600<=is.metin.length;i+=3000){S.ani.push(is.metin.slice(i,i+600));if(S.ani.length>800)S.ani.splice(Math.floor(rnd()*800),1)}}
+  // İlk pencere bazen boşlukla başlar: kısa sözlere ve başlangıçlara alışsın
+  akis={ids,s:-Math.floor(rnd()*uzunluk()/2),kaynak:is.kaynak,tekrar:is.tekrar||1};return true;
+}
+function tekrarPenceresi(T){
+  const l=S.sozler.length&&(rnd()<.3||!S.ani.length)?S.sozler:S.ani;if(!l.length)return null;
+  const m=l[Math.floor(rnd()*l.length)],ids=kodla(m,false),bas=ids.length>T?Math.floor(rnd()*(ids.length-T)):-Math.floor(rnd()*(T-ids.length+1));
+  return pencere(ids,bas,T)}
+
+async function adim(){
+  const T=uzunluk(),parcalar=[];let yeniHarf=0,bilinmeyen=0;
+  while(parcalar.length<6){
+    if(!akis||akis.s>=akis.ids.length){if(akis&&--akis.tekrar>0){akis.s=-Math.floor(rnd()*T/2);continue}akis=null;if(!sonrakiAkis())break}
+    const p=pencere(akis.ids,akis.s,T);akis.s+=T;parcalar.push(p);yeniHarf+=p.yeniHarf;bilinmeyen+=p.bilinmeyen}
+  if(!parcalar.length)return false;
+  const yeniSay=parcalar.length;
+  while(parcalar.length<B){const p=tekrarPenceresi(T)||parcalar[0];parcalar.push(p)}
+  const kat=(k,Tip)=>{const a=new Tip(B*T);parcalar.forEach((p,i)=>a.set(p[k],i*T));return a};
+  const x=tf.tensor2d(kat("x",Int32Array),[B,T],"int32"),y=tf.tensor2d(kat("y",Int32Array),[B,T],"int32"),w=tf.tensor2d(kat("w",Float32Array),[B,T]);
+  // Yeni metindeki başarı ayrı ölçülür: sıkıştırma, gerçekten okuduğu metne göre
+  const yeniMaske=tf.tensor2d(Float32Array.from({length:B*T},(_,i)=>i<yeniSay*T?1:0),[B,T]);
+  let yeniKayip=null;
+  const kayip=opt.minimize(()=>{const lp=ileri(x),nll=tf.oneHot(y,MAXV).mul(lp).sum(-1).neg();
+    yeniKayip=tf.keep(nll.mul(w).mul(yeniMaske).sum());return nll.mul(w).sum().div(w.sum().maximum(1))},true,egitilen());
+  const[k,yk]=[(await kayip.data())[0],(await yeniKayip.data())[0]];
+  tf.dispose([x,y,w,yeniMaske,kayip,yeniKayip]);
+  if(!isFinite(k)){if(sonIyi){for(const[ad,a]of Object.entries(sonIyi))degisken(ad,tf.tensor(a,sekil(ad)));iyilestirici()}return true}
+  const bit=yk/Math.LN2+8*bilinmeyen;
+  if(yeniHarf)kaydetIstatistik(bit,yeniHarf,akis?.kaynak==="sen");
+  return true;
 }
 
-function buyu(){const H0=S.H,H1=Math.min(MAXH,H0+Math.max(16,Math.round(H0/4)));boyutla(H1,S.V);S.sonBuyume=S.okunan;
-  yolla({tip:"olay",onemli:true,metin:`Tıkandı ve beyni büyüdü: ${H0} hücreden ${H1} hücreye.`})}
-function kaydetIstatistik(bit,n,tekrar){
+function buyu(){
+  const[l0,t0]=ASAMA[S.asama];S.asama++;const[l1,t1]=ASAMA[S.asama];
+  if(l1>l0)katmanEkle(l0);iyilestirici();S.sonBuyume=S.okunan;
+  yolla({tip:"olay",onemli:true,metin:l1>l0?`Tıkandı ve beynine yeni bir katman ekledi: artık ${l1} katman.`:`Tıkandı ve daha uzun hatırlamaya başladı: ${t0} harften ${t1} harfe.`});
+}
+function kaydetIstatistik(bit,n,sen){
   S.deneyim+=n;S.bit+=(bit/n-S.bit)*(1-Math.pow(.9998,n));
-  if(tekrar)return;
-  S.okunan+=n;S.tekrarBorcu+=n;S.pencere[0]+=bit;S.pencere[1]+=n;
+  if(sen)return;
+  S.okunan+=n;S.pencere[0]+=bit;S.pencere[1]+=n;
   if(S.pencere[1]<PENCERE)return;
   const m=S.pencere[0]/S.pencere[1],g=S.gecmis;g.push({okunan:S.okunan,bit:m});S.pencere=[0,0];
-  if(g.length>=3&&S.H<MAXH&&S.okunan-S.sonBuyume>=3*PENCERE&&g.at(-3).bit-m<.05)buyu();
+  if(g.length>=3&&S.asama<ASAMA.length-1&&S.okunan-S.sonBuyume>=3*PENCERE&&g.at(-3).bit-m<ESIK)buyu();
 }
 
-function sonraki(){
-  let is=null;
-  if(kuyruk[0]?.oncelik)is=kuyruk.shift();
-  else if(S.tekrarBorcu>=4000&&(S.ani.length||S.sozler.length)){S.tekrarBorcu=0;
-    const l=S.sozler.length&&(rnd()<.3||!S.ani.length)?S.sozler:S.ani;is={metin:l[Math.floor(rnd()*l.length)],baglam:"",kaynak:"tekrar"}}
-  else is=kuyruk.shift();
-  if(!is)return false;
-  const tekrar=is.kaynak==="tekrar",b=kodla(is.baglam,false),m=kodla(is.metin,!tekrar);
-  if(!tekrar&&is.kaynak!=="sen"){kelimeSay(is.metin);if(is.metin.length>400){S.ani.push(is.metin.slice(0,400));if(S.ani.length>1000)S.ani.splice(Math.floor(rnd()*1000),1)}}
-  const ids=new Int32Array(C+m.length);ids.set(b.subarray(Math.max(0,b.length-C)),C-Math.min(C,b.length));ids.set(m,C);
-  akis={ids,i:C,kaynak:is.kaynak};return true;
+async function dongu(){
+  for(;;){
+    let calisti=false;
+    if(uyanik&&S&&!meşgul){meşgul=true;try{calisti=await adim()}catch(h){console.warn(h)}meşgul=false}
+    if(uyanik&&S){const bekleyen=kuyruk.reduce((s,k)=>s+k.metin.length,0);if(bekleyen<30000&&Date.now()-sonAc>5000){sonAc=Date.now();yolla({tip:"ac"})}}
+    await new Promise(r=>setTimeout(r,calisti?0:300));
+  }
 }
-function dongu(){
-  if(uyanik&&S){const t0=performance.now();
-    while(performance.now()-t0<40){
-      if(!akis||akis.i>=akis.ids.length){akis=null;if(!sonraki())break}
-      const n=Math.min(B,akis.ids.length-akis.i);kaydetIstatistik(adim(akis.ids,akis.i,n),n,akis.kaynak==="tekrar");akis.i+=n}
-    const bekleyen=kuyruk.reduce((s,k)=>s+k.metin.length,0);
-    if(bekleyen<20000&&Date.now()-sonAc>5000){sonAc=Date.now();yolla({tip:"ac"})}}
-  setTimeout(dongu,akis?0:250);
-}
-function uret(istem,n,dur){
-  const bas=kodla(istem,false),ids=new Int32Array(C+bas.length+n);ids.set(bas.subarray(Math.max(0,bas.length-C)),C-Math.min(C,bas.length));
-  let i=C+Math.min(C,bas.length),cikti="";
-  for(let k=0;k<n;k++){ileri(ids,i);p[0]=0;let z=0;for(let v=0;v<S.V;v++){p[v]=Math.pow(p[v],1/.8);z+=p[v]}
-    let r=rnd()*z,v=1;for(;v<S.V-1;v++){r-=p[v];if(r<=0)break}
-    if(S.V<2)break;const c=S.harfler[v-1];if(c===dur&&cikti.trim())break;if(c!==dur)cikti+=c;ids[i++]=v}
+async function sira(f){while(meşgul)await new Promise(r=>setTimeout(r,5));meşgul=true;try{return await f()}finally{meşgul=false}}
+
+async function uret(istem,n,dur){
+  const T=uzunluk(),ids=kodla(istem,false);let cikti="";
+  for(let k=0;k<n&&S.V>1;k++){
+    const x=new Int32Array(T),son=ids.slice(-T);x.set(son,T-son.length);
+    const lp=tf.tidy(()=>ileri(tf.tensor2d(x,[1,T],"int32")).slice([0,T-1,0],[1,1,S.V]).reshape([S.V]));
+    const p=Array.from(await lp.data(),v=>Math.exp(v/.8));lp.dispose();p[0]=0;
+    let z=p.reduce((a,b)=>a+b,0),r=rnd()*z,v=1;for(;v<S.V-1;v++){r-=p[v];if(r<=0)break}
+    const c=S.harfler[v-1];if(c===dur&&cikti.trim())break;if(c!==dur)cikti+=c;ids.push(v)}
   const kelimeler=kucuk(cikti).match(KELIME)||[],sonu=/[^a-zçğıöşüâîû]$/i.test(cikti),istemde=new Set(kucuk(istem).match(KELIME)||[]);
   if(!sonu)kelimeler.pop();
   for(const w of kelimeler)if((S.kelime[w]||0)>=3&&!S.soyledi[w]&&!istemde.has(w)){S.soyledi[w]=Date.now();
     yolla({tip:"olay",onemli:Object.keys(S.soyledi).length<=10,metin:`İlk kez gerçek bir kelime söyledi: "${w}"`})}
   return cikti.trim();
 }
+async function olc(metinler){const T=uzunluk(),sonuc=[];
+  for(const m of metinler){const ids=kodla(m,false),p=pencere(ids,0,T);
+    const b=tf.tidy(()=>{const lp=ileri(tf.tensor2d(p.x,[1,T],"int32"));return tf.oneHot(tf.tensor2d(p.y,[1,T],"int32"),MAXV).mul(lp).sum(-1).neg().mul(tf.tensor2d(p.w,[1,T])).sum()});
+    sonuc.push(((await b.data())[0]/Math.LN2+8*p.bilinmeyen)/Math.max(1,p.yeniHarf));b.dispose()}
+  return sonuc}
+
 function olcum(){if(!S)return;
-  const soz=Object.entries(S.soyledi).sort((a,b)=>b[1]-a[1]);
-  yolla({tip:"olcum",okunan:S.okunan,deneyim:S.deneyim,H:S.H,V:S.V,baglanti:ANAHTAR.reduce((s,k)=>s+S.P[k].length,0),bit:S.bit,
+  const soz=Object.entries(S.soyledi).sort((a,b)=>b[1]-a[1]),baglanti=egitilen().reduce((s,v)=>s+v.size,0);
+  yolla({tip:"olcum",okunan:S.okunan,deneyim:S.deneyim,katman:katman(),hafiza:uzunluk(),baglanti,bit:S.bit,arka,
     harfler:S.harfler,kaynak:akis?.kaynak||"",kelimeSayisi:soz.length,sonKelimeler:soz.slice(0,15).map(s=>s[0]),uyanik})}
+
+async function arkaSec(){
+  // Önce ekran kartı; yoksa ya da hassasiyeti düşükse işlemci
+  try{if(await tf.setBackend("webgl")){await tf.ready();if(tf.env().getBool("WEBGL_RENDER_FLOAT32_CAPABLE"))return"ekran kartı"}}catch{}
+  try{if(self.WASM){importScripts(self.WASM+"tf-backend-wasm.min.js");tf.wasm.setWasmPaths(self.WASM)}if(await tf.setBackend("wasm")){await tf.ready();return"işlemci"}}catch{}
+  await tf.setBackend("cpu");await tf.ready();return"işlemci (yavaş)";
+}
 setInterval(olcum,1000);
-onmessage=({data:d})=>{
-  if(d.tip==="baslat"){d.durum?yukle(d.durum):yeni();dongu();olcum()}
-  else if(d.tip==="oku"){let b="";for(let i=0;i<d.metin.length;i+=2000){const m=d.metin.slice(i,i+2000);kuyruk.push({metin:m,baglam:b,kaynak:d.kaynak});b=m.slice(-C)}}
-  else if(d.tip==="soz"){S.sozler.push(d.metin);if(S.sozler.length>300)S.sozler.shift();for(let k=0;k<3;k++)kuyruk.unshift({metin:d.metin+"\n",baglam:"\n",kaynak:"sen",oncelik:true})}
-  else if(d.tip==="uret")yolla({id:d.id,metin:uret(d.istem,d.n,d.dur)});
-  else if(d.tip==="olc")yolla({id:d.id,bitler:d.metinler.map(m=>{const ids=kodla(m,false),a=new Int32Array(C+ids.length);a.set(ids,C);let s=0;for(let i=C;i<a.length;i++){ileri(a,i);s+=bedel(a[i])}return s/Math.max(1,ids.length)})});
+onmessage=async({data:d})=>{
+  if(d.tip==="baslat"){try{arka=self.ARKA||await arkaSec();d.durum?.surum===2?yukle(d.durum):yeni();sonIyi=await anlik();yolla({tip:"hazir",arka});dongu();olcum()}
+    catch(h){yolla({tip:"hata",metin:String(h?.message||h)})}}
+  else if(d.tip==="oku"){let i=0;while(i<d.metin.length){kuyruk.push({metin:d.metin.slice(i,i+4000),kaynak:d.kaynak});i+=4000}}
+  else if(d.tip==="soz"){S.sozler.push(d.metin);if(S.sozler.length>300)S.sozler.shift();kuyruk.unshift({metin:d.metin+"\n",kaynak:"sen",oncelik:true,tekrar:3})}
+  else if(d.tip==="uret")yolla({id:d.id,metin:S?await sira(()=>uret(d.istem,d.n,d.dur)):""});
+  else if(d.tip==="olc")yolla({id:d.id,bitler:await sira(()=>olc(d.metinler))});
   else if(d.tip==="uyku"){uyanik=!d.deger;olcum()}
-  else if(d.tip==="kaydet")yolla({id:d.id,durum:S});
+  else if(d.tip==="kaydet"){const durum=await sira(async()=>(S.agirlik=await anlik(),S));sonIyi=durum.agirlik;yolla({id:d.id,durum})}
 };
 return onmessage}
+
 </script>
 
 <script>
 const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const TF="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js",WASM="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@4.22.0/dist/";
 function sayfaIciBeyin(){
-  const b={onmessage:null},al=beyinKodu(m=>setTimeout(()=>b.onmessage?.({data:m})),{});b.postMessage=m=>setTimeout(()=>al({data:m}));return b}
+  const b={onmessage:null,kuyruk:[]};let al=null;
+  b.postMessage=m=>al?setTimeout(()=>al({data:m})):b.kuyruk.push(m);
+  const sc=document.createElement("script");sc.src=TF;
+  sc.onload=()=>{al=beyinKodu(m=>setTimeout(()=>b.onmessage?.({data:m})),{tf:self.tf,importScripts:()=>{},WASM:null});b.kuyruk.forEach(m=>al({data:m}))};
+  sc.onerror=()=>setTimeout(()=>b.onmessage?.({data:{tip:"hata",metin:"kütüphane yüklenemedi"}}));document.head.append(sc);return b}
 let beyin,ilkCevap=false,bekleyenIs=[];
-try{beyin=new Worker(URL.createObjectURL(new Blob([`onmessage=(${beyinKodu})(postMessage.bind(self),self)`],{type:"text/javascript"})));
+try{beyin=new Worker(URL.createObjectURL(new Blob([`importScripts("${TF}");self.WASM="${WASM}";onmessage=(${beyinKodu})(postMessage.bind(self),self)`],{type:"text/javascript"})));
   beyin.onerror=()=>{if(!ilkCevap)beyinDegistir()}}catch{beyin=sayfaIciBeyin()}
 function beyinDegistir(){const eski=beyin.onmessage;beyin=sayfaIciBeyin();beyin.onmessage=eski;bekleyenIs.forEach(m=>beyin.postMessage(m))}
-let A=null,D=null,sayac=0,konusuyor=false,cekiyor=false,sonCekim=0,ara=8000,internetYok=false,hafizaYok=false,imza={};
+let A=null,D=null,sayac=0,konusuyor=false,cekiyor=false,sonCekim=0,ara=8000,internetYok=false,hafizaYok=false,beyinHatasi=false,imza={};
 const bekleyen=new Map(),sor=m=>new Promise(ok=>{const id=++sayac;bekleyen.set(id,ok);beyin.postMessage({...m,id})});
 const sayi=n=>n.toLocaleString("tr-TR",{maximumFractionDigits:n<10?1:0}),buyukSayi=n=>n>=1e6?sayi(n/1e6)+" milyon":n>=1e3?sayi(n/1e3)+" bin":sayi(n);
 const saat=z=>new Date(z).toLocaleString("tr-TR",{day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"});
@@ -225,7 +282,7 @@ const degisti=(k,v)=>{v=JSON.stringify(v);if(imza[k]===v)return false;imza[k]=v;
 function uyar(t){$("uyari").textContent=t||"";$("uyari").hidden=!t}
 
 // --- Hafıza (tarayıcının içinde) ---
-const vt=new Promise((ok,no)=>{const r=indexedDB.open("tohum",1);r.onupgradeneeded=()=>r.result.createObjectStore("k");r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const vt=new Promise((ok,no)=>{const r=indexedDB.open("tohum2",1);r.onupgradeneeded=()=>r.result.createObjectStore("k");r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
 const islem=async(kip,f)=>{const d=await vt;return new Promise((ok,no)=>{const r=f(d.transaction("k",kip).objectStore("k"));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})};
 const al=k=>islem("readonly",s=>s.get(k)),koy=(k,v)=>islem("readwrite",s=>s.put(v,k));
 async function sakla(){if(!A)return;try{const{durum}=await sor({tip:"kaydet"});await koy("beyin",durum);await koy("ana",A)}catch{hafizaYok=true;goster()}}
@@ -273,18 +330,19 @@ beyin.onmessage=({data:d})=>{
   else if(d.tip==="olcum"){D=d;goster()}
   else if(d.tip==="olay")olay(d.metin,d.onemli,d.harf);
   else if(d.tip==="ac")besle();
+  else if(d.tip==="hata"){beyinHatasi=true;goster()}
 };
 
 function goster(){
   if(!A)return;
   document.title=$("ad").textContent=A.ad;
   $("uyu").textContent=A.uyku?"Uyandır":"Uyut";
-  uyar(hafizaYok?"Tarayıcı hafızasını kaydedemiyor. Sayfayı kapatırsan öğrendikleri gider; Ölçüler sekmesinden yedeğini indir.":
+  uyar(beyinHatasi?"Beyni yüklenemedi. İnternet bağlantını kontrol edip sayfayı yenile.":hafizaYok?"Tarayıcı hafızasını kaydedemiyor. Sayfayı kapatırsan öğrendikleri gider; Ölçüler sekmesinden yedeğini indir.":
        internetYok&&!A.uyku?"Vikipedi'ye ulaşamıyor. Şimdilik yalnızca seninle konuştuklarından ve eski okuduklarından öğreniyor.":"");
   if(D){const k=D.kaynak,ne=A.uyku?"Uyuyor":konusuyor?"Seni dinliyor":k==="sen"?"Söylediklerini düşünüyor":k==="tekrar"?"Eski okuduklarını hatırlıyor":k?"Okuyor: "+k:"Okuyacak bir şey arıyor";
     if($("ne").textContent!==ne)$("ne").textContent=ne;
     $("harfler").textContent=D.harfler.replace(/\n/g,"↵").replace(/ /g,"␣")||"Henüz hiçbirini.";
-    const s=[["Okuduğu",buyukSayi(D.okunan)+" harf"],["Sayfalar",sayi(A.okunan.length)],["Beyni",`${sayi(D.H)} hücre, ${buyukSayi(D.baglanti)} bağlantı`],
+    const s=[["Okuduğu",buyukSayi(D.okunan)+" harf"],["Sayfalar",sayi(A.okunan.length)],["Beyni",`${D.katman} katman, ${buyukSayi(D.baglanti)} bağlantı`],["Hafızası",`Son ${D.hafiza} harfi hatırlıyor`],["Düşündüğü yer",D.arka||"…"],
       ["Sıkıştırma",`Bir metni ${sayi(8/D.bit)} kat küçültebiliyor (harf başına ${sayi(D.bit)} bit)`],
       ["Söylediği gerçek kelimeler",D.kelimeSayisi?`${D.sonKelimeler.join(", ")} (toplam ${sayi(D.kelimeSayisi)})`:"Henüz yok"],["Yaşı",yas()]];
     if(degisti("s",s)){$("sayilar").replaceChildren(...s.flatMap(([a,b])=>[el("dt","",a),el("dd","",b)]))}}
@@ -350,7 +408,7 @@ function ciz(z){requestAnimationFrame(ciz);const dt=Math.min(.05,(z-onceki)/1000
   const o=devicePixelRatio,w=T.clientWidth,hh=T.clientHeight;if(!w||!hh)return;
   if(T.width!==Math.round(w*o)||T.height!==Math.round(hh*o)){T.width=Math.round(w*o);T.height=Math.round(hh*o)}
   X.setTransform(o,0,0,o,0,0);X.clearRect(0,0,w,hh);if(!D||!A)return;
-  boy+=((.3+.7*Math.log2(D.H/32)/5)-boy)*.03;zeka+=(Math.max(0,Math.min(1,(8/D.bit-2.2)/2))-zeka)*.03;
+  boy+=((.3+.7*Math.log2(D.baglanti/78720)/2.6)-boy)*.03;zeka+=(Math.max(0,Math.min(1,(8/D.bit-2.2)/2))-zeka)*.03;
   const uyur=A.uyku;if(!az.matches)faz+=dt*(uyur?.4:.8+(D.kaynak?1:0));bx+=(fx-bx)*.06;by+=(fy-by)*.06;
   const R=Math.min(w,hh)*.36*boy,cx=w/2+bx*6,cy=hh/2+Math.sin(faz)*R*.05;
   X.fillStyle=getComputedStyle(document.documentElement).getPropertyValue("--govde");X.beginPath();
